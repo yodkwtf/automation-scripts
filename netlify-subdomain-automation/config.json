@@ -1,0 +1,15 @@
+{
+  "rootDomain": "yodkwtf.com",
+  "netlifySuffix": "netlify.app",
+  "cloudflare": {
+    "proxied": false,
+    "ttl": 1
+  },
+  "timeouts": {
+    "dnsPollSeconds": 180,
+    "dnsPollIntervalSeconds": 5,
+    "sslPollSeconds": 240,
+    "sslPollIntervalSeconds": 10
+  },
+  "dnsResolvers": ["1.1.1.1", "8.8.8.8"]
+}
