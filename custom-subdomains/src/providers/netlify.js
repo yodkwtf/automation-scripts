@@ -48,12 +48,25 @@ export class NetlifyProvider {
     });
   }
 
-  // Netlify has a true primary-domain concept: set it, preserving aliases.
+  // Attaches the subdomain. Two modes (config.netlifyAttachMode):
+  //   'alias'   - add it as a domain alias (default). Not subject to the free
+  //               plan's "custom_domain can only change 3 times per hour" limit.
+  //               The .netlify.app URL stays primary and keeps working.
+  //   'primary' - set it as the primary custom domain (the .netlify.app URL then
+  //               redirects to it), subject to that 3/hour limit.
   async attachDomain(project, fqdn) {
-    const aliases = new Set((project._raw.domain_aliases || []).map((a) => a));
-    aliases.delete(fqdn);
-    await this.client.setPrimaryDomain(project.id, fqdn, Array.from(aliases));
-    return { primary: 'set', note: `the ${this.config.netlifySuffix} URL now redirects to it` };
+    const existing = (project._raw.domain_aliases || []).map((a) => a.toLowerCase());
+
+    if (this.config.netlifyAttachMode === 'primary') {
+      const aliases = new Set(existing);
+      aliases.delete(fqdn);
+      await this.client.setPrimaryDomain(project.id, fqdn, Array.from(aliases));
+      return { primary: 'set', note: `the ${this.config.netlifySuffix} URL now redirects to it` };
+    }
+
+    const aliases = Array.from(new Set([...existing, fqdn]));
+    await this.client.setDomainAliases(project.id, aliases);
+    return { primary: 'alias', note: `the ${this.config.netlifySuffix} URL stays primary` };
   }
 
   // Netlify needs an explicit provisioning trigger.

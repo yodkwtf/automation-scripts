@@ -26,7 +26,16 @@ export class NetlifyClient {
     }
 
     if (!res.ok) {
-      const detail = data && data.message ? data.message : (typeof data === 'string' ? data : res.statusText);
+      let detail;
+      if (data && typeof data === 'object') {
+        // Netlify returns the reason under different keys depending on the error.
+        detail = data.message
+          || data.error
+          || (Array.isArray(data.errors) ? data.errors.join('; ') : null)
+          || JSON.stringify(data);
+      } else {
+        detail = (typeof data === 'string' && data.trim()) ? data : res.statusText;
+      }
       const error = new Error(`Netlify ${method} ${path} failed (${res.status}): ${detail}`);
       error.status = res.status;
       error.body = data;
@@ -50,10 +59,19 @@ export class NetlifyClient {
     return all;
   }
 
-  // Sets the primary custom domain for a site. domain_aliases is preserved by the caller.
+  // Sets the primary custom domain for a site. domain_aliases is preserved by the
+  // caller. Note: on the free plan custom_domain can only change 3 times per hour.
   async setPrimaryDomain(siteId, customDomain, domainAliases) {
     return this.request('PATCH', `/sites/${siteId}`, {
       custom_domain: customDomain,
+      domain_aliases: domainAliases,
+    });
+  }
+
+  // Replaces a site's domain_aliases without touching custom_domain, so it is not
+  // subject to the free plan's primary-domain change limit.
+  async setDomainAliases(siteId, domainAliases) {
+    return this.request('PATCH', `/sites/${siteId}`, {
       domain_aliases: domainAliases,
     });
   }

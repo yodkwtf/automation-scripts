@@ -135,6 +135,16 @@ async function setupProject(project, ctx) {
   const target = project.dnsTarget.toLowerCase();
   const record = newRecord(project, fqdn);
 
+  // If the Netlify hourly primary-domain limit was already hit earlier this run,
+  // defer the remaining Netlify projects immediately (no wasted DNS polling).
+  if (project.provider === 'netlify' && ctx.netlifyLimitHit) {
+    record.status = 'deferred';
+    record.reason = 'Netlify hourly primary-domain limit reached earlier this run; re-run later to continue';
+    logger.heading(`${color.dim('[netlify]')} ${label}  ${color.dim('->')}  ${fqdn}`);
+    logger.warn('deferred (hourly limit)');
+    return record;
+  }
+
   logger.heading(`${color.dim(`[${project.provider}]`)} ${label}  ${color.dim('->')}  ${fqdn}`);
 
   // 1. Cloudflare DNS record (idempotent).
@@ -208,6 +218,16 @@ async function setupProject(project, ctx) {
     record.primary = result.primary;
     logger.ok(`${fqdn} attached${result.note ? ` (${result.note})` : ''}`);
   } catch (err) {
+    // Netlify free plan: primary custom domain can only change ~3 times/hour.
+    // Treat it as a soft defer, not a failure, and stop attaching more Netlify
+    // projects this run so we do not waste time polling DNS for them.
+    if (project.provider === 'netlify' && /only be changed .* per hour/i.test(err.message)) {
+      ctx.netlifyLimitHit = true;
+      record.status = 'deferred';
+      record.reason = 'Netlify hourly primary-domain limit reached (about 3/hour on the free plan); re-run later to continue';
+      logger.warn(record.reason);
+      return record;
+    }
     record.status = 'failed';
     record.reason = `attach domain: ${err.message}`;
     logger.err(record.reason);
@@ -417,7 +437,7 @@ async function main() {
 
   logger.info(color.dim(`${toProcess.length} project(s) to process, ${records.length} skipped or flagged up front.`));
 
-  const ctx = { config, cf, zoneId, opts, providerByName };
+  const ctx = { config, cf, zoneId, opts, providerByName, netlifyLimitHit: false };
 
   // PHASE 1: set every project up. Sequential so provider/Cloudflare mutations
   // stay polite; no cert waiting happens here.
@@ -444,6 +464,15 @@ async function main() {
   logger.heading('Output');
   logger.info(`  ${color.cyan(file)}`);
   logger.info(`  ${color.dim('(also written to output/latest.json)')}`);
+
+  // If Netlify's hourly limit deferred some projects, say so and signal the
+  // wrapper (exit 10) that another pass is needed later.
+  const deferred = records.filter((r) => r.status === 'deferred').length;
+  if (deferred > 0) {
+    logger.blank();
+    logger.info(color.yellow(`${deferred} Netlify project(s) deferred by the hourly primary-domain limit. Re-run in about an hour to continue (run-until-done.sh does this automatically).`));
+    process.exitCode = 10;
+  }
 }
 
 main().catch((err) => {

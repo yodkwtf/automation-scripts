@@ -66,9 +66,15 @@ export function loadConfig() {
 
   const timeouts = fileConfig.timeouts || {};
 
+  const netlifyAttachMode = (fileConfig.netlifyAttachMode || 'primary').trim().toLowerCase();
+  if (!['alias', 'primary'].includes(netlifyAttachMode)) {
+    throw new Error(`config.json "netlifyAttachMode" must be "alias" or "primary", got "${netlifyAttachMode}"`);
+  }
+
   return {
     rootDomain: fileConfig.rootDomain.trim().toLowerCase(),
     netlifySuffix: (fileConfig.netlifySuffix || 'netlify.app').trim().toLowerCase(),
+    netlifyAttachMode,
     cloudflare: {
       proxied: fileConfig.cloudflare?.proxied ?? false,
       ttl: fileConfig.cloudflare?.ttl ?? 1,

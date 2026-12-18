@@ -5,13 +5,23 @@ Vercel, and/or Render**, create the matching Cloudflare DNS records, and handle
 the domain attachment and SSL verification. DNS stays in one Cloudflare zone.
 
 ```bash
-cp .env.example .env     # Cloudflare token + at least one host token
+cp .env.example .env               # Cloudflare token + at least one host token
 # edit config.json -> set rootDomain
-node src/index.js --dry-run          # preview, no changes
-node src/index.js                    # all eligible projects, every configured provider
-node src/index.js cinematica paywise # only specific projects
-node src/index.js --provider vercel  # limit to one or more providers
+node src/index.js --dry-run        # preview, no changes
+
+# the one command that does it all, unattended:
+nohup ./run-until-done.sh > run.log 2>&1 &
+tail -f run.log                    # watch it
 ```
+
+That single command handles everything: Vercel and Render finish on the first
+pass, and Netlify (capped by its free plan at ~3 primary-domain changes/hour) is
+attached automatically a few per hour across repeated passes until done. It keeps
+running after you close the terminal and stops on its own when finished.
+
+Prefer to drive each pass yourself? Run `node src/index.js` (optionally with
+project names, `--sites`, or `--provider`); over-limit Netlify projects come back
+as `deferred` and the run exits `10`, so you just run it again later.
 
 Each run writes a report to `output/latest.json` mapping every project's old
 platform URL to its new subdomain URL, with a per-project `provider` and

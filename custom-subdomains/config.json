@@ -1,6 +1,7 @@
 {
   "rootDomain": "yodkwtf.com",
   "netlifySuffix": "netlify.app",
+  "netlifyAttachMode": "primary",
   "cloudflare": {
     "proxied": false,
     "ttl": 1

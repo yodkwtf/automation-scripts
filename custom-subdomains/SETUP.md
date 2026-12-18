@@ -11,7 +11,7 @@ What it does per project:
 
 1. Creates a Cloudflare `CNAME` record pointing `project-name` at the provider's target, proxied **off** (grey cloud).
 2. Waits for that DNS record to resolve on public resolvers.
-3. Attaches `project-name.yourdomain.com` to the project. On **Netlify** this becomes the **primary** domain (the `*.netlify.app` URL then 301-redirects to it). On **Vercel** and **Render** it is added as a serving domain and the platform URL (`*.vercel.app` / `*.onrender.com`) keeps working.
+3. Attaches `project-name.yourdomain.com` to the project. On **Netlify** this sets it as the site's **primary** custom domain (the `*.netlify.app` URL then 301-redirects to it, once the certificate is active). On **Vercel** and **Render** it is added as a serving domain and the platform URL (`*.vercel.app` / `*.onrender.com`) keeps working. Netlify's free plan limits primary-domain changes to about 3 per hour, so large batches are spread over several passes (see "Large Netlify batches" below).
 4. **Verifies the live certificate with a real TLS handshake** before marking the project done. Verification runs concurrently at the end (Phase 2), so one slow certificate never blocks the others.
 5. Writes a JSON report mapping the old URL to the new URL for every project, so you can feed your CMS update from it.
 
@@ -96,6 +96,7 @@ Then open `config.json` and set your root domain:
 {
   "rootDomain": "yourdomain.com",
   "netlifySuffix": "netlify.app",
+  "netlifyAttachMode": "primary",
   "cloudflare": { "proxied": false, "ttl": 1 },
   "timeouts": {
     "dnsPollSeconds": 180,
@@ -112,46 +113,68 @@ Then open `config.json` and set your root domain:
 - Keep `proxied: false`. Cloudflare's orange-cloud proxy intercepts the certificate challenge and is the usual cause of stuck SSL.
 - `verifyConcurrency` is how many certificates are verified at once in Phase 2.
 - `netlifySuffix` only affects Netlify; Vercel and Render targets are fixed.
+- `netlifyAttachMode` controls how Netlify subdomains attach. `"primary"` (default) sets the subdomain as the primary custom domain so the `*.netlify.app` URL redirects to it; this is the only way to attach a subdomain to a fresh Netlify site, and it is capped at about **3 changes per hour** on the free plan (use `run-until-done.sh` for large batches). `"alias"` adds the subdomain as a domain alias instead, which has no rate limit, but Netlify only allows aliases on a site that **already has a primary custom domain**, so it does not work for brand-new sites. Vercel and Render ignore this setting (they always add a serving domain).
 - The timeouts control how long the script waits for DNS and for the certificate before it gives up on a project and moves on. A project that times out is reported as `updated-ssl-pending`; just re-run later to finish it.
 
 ## 5. Run it
 
-Always start with a dry run. It makes no changes - it only shows what it would do and which projects it would skip and why.
+### First, a dry run
+
+This makes no changes - it only shows what it would do and which projects it would skip and why.
 
 ```bash
 node src/index.js --dry-run
 ```
 
-When the plan looks right, run it for real.
+### Then the one command that does everything
 
-**All eligible projects, on every configured provider:**
+When the plan looks right, start this **single command** and walk away:
 
 ```bash
-node src/index.js
+nohup ./run-until-done.sh > run.log 2>&1 &
 ```
 
-**Only specific projects** (by project name, across all active providers):
+That one line handles the whole job end to end, unattended:
+
+- **Vercel and Render** projects are attached and verified on the **first pass** (no rate limit there).
+- **Netlify** projects are attached at the plan's **~3 per hour**, automatically: each pass does what the hour allows, waits about an hour, and runs again, repeating until every project is done. You do not need to sit at your computer or re-run anything.
+- It keeps running after you close the terminal (that is what `nohup ... &` does). Check progress any time with `tail -f run.log`, and it stops on its own once everything is finished.
+
+That is all you need. The rest of this section is optional.
+
+### Optional: watching and controlling it
 
 ```bash
-node src/index.js cinematica paywise
-# or
+tail -f run.log            # watch progress
+jobs                       # confirm it is still running in this shell
+```
+
+To stop it early, find it with `pgrep -f run-until-done` and `kill` that process id.
+
+You can also narrow or re-tune the wrapper:
+
+```bash
+./run-until-done.sh --provider netlify   # only Netlify
+INTERVAL=3900 ./run-until-done.sh        # change the wait between passes (seconds)
+```
+
+### Optional: single passes by hand
+
+If you would rather drive each pass yourself instead of using the wrapper:
+
+```bash
+node src/index.js                        # one pass, all configured providers
+node src/index.js cinematica paywise     # only specific projects
 node src/index.js --sites cinematica,paywise
+node src/index.js --provider vercel      # limit to one or more providers
+node src/index.js --no-ssl-wait          # trigger SSL but do not wait to verify
 ```
 
-**Limit to one or more providers:**
+A single pass sets up every eligible project (DNS, attach domain, trigger SSL), verifies all certificates concurrently at the end, and - if Netlify's hourly limit deferred some - exits with code `10` so you know to run it again later. The wrapper above is just this command on a loop.
 
-```bash
-node src/index.js --provider vercel
-node src/index.js --provider netlify,render
-```
+### Why Netlify takes several passes
 
-**Trigger SSL but do not wait around to verify it** (faster; verify on a later run):
-
-```bash
-node src/index.js --no-ssl-wait
-```
-
-The run happens in two phases: **Phase 1** sets every project up (DNS, attach domain, trigger SSL) without waiting, then **Phase 2** verifies all the certificates at once.
+Netlify's free plan only lets a site's **primary custom domain** change about **3 times per hour, per account**, and that is the only way to attach a custom subdomain to a Netlify site (there is no alias shortcut for a site that has no primary custom domain yet). So a large batch cannot finish in one pass; the wrapper spreads it across hours for you. If you would rather avoid the wait entirely, a paid Netlify plan lifts the limit and the whole batch completes in a single pass.
 
 ## How projects are chosen in "all" mode
 
@@ -208,10 +231,13 @@ Status values your CMS script can key off:
 - `updated` - subdomain attached and SSL verified. Safe to swap the link.
 - `updated-ssl-pending` - subdomain is live but the certificate was not valid yet within the timeout. Re-run to finish, then swap the link.
 - `skipped` - not changed; see `reason`.
+- `deferred` - not done yet because Netlify's hourly primary-domain limit was reached. Re-run later (or let `run-until-done.sh` do it); nothing is wrong.
 - `dry-run` - planning only, nothing changed.
 - `failed` - something went wrong (including a name collision); see `reason`.
 
-The `primary` field is `set` on Netlify (it became the primary domain) and `added` on Vercel/Render (added as a serving domain, old URL still works).
+When any project is `deferred`, the run exits with code `10` (the wrapper uses this to know another pass is needed). A fully finished run exits `0`.
+
+The `primary` field shows how the domain was attached: `set` (made the primary domain, the default on Netlify) or `alias` (added as a serving domain, the only mode on Vercel/Render, and optional on Netlify when a primary custom domain already exists).
 
 For the CMS update, filter to `status === "updated"` and map `oldUrl` to `newUrl`.
 
@@ -220,6 +246,7 @@ For the CMS update, filter to `status === "updated"` and map `oldUrl` to `newUrl
 | Symptom | What it means | Fix |
 | --- | --- | --- |
 | Project stuck on `updated-ssl-pending` | DNS or the certificate did not finish within the timeout | Re-run for that one project (`node src/index.js <name>`); it skips straight to re-verifying SSL |
+| Projects showing `deferred` / `can only be changed 3 times per hour` | Netlify's free plan caps primary-domain changes at ~3/hour; the rest are deferred to a later pass | Expected on a large batch. Use `./run-until-done.sh` to loop automatically until done, re-run manually each hour, or upgrade the Netlify plan to remove the limit |
 | `provider reports a stale certificate` / "certificate parameter is required" | The project has an old certificate record (Netlify) | In Netlify, open the site's **Domain management > HTTPS**, reset or renew the certificate, then re-run |
 | `name collides with the <provider> project ...` | Two projects of the same name want the same subdomain | Rename one project, or run each with its own `--provider` flag |
 | `conflicting A/AAAA record(s)` | An `A` or `AAAA` record already exists on that hostname; a name cannot have both those and a `CNAME` | Remove the conflicting record in Cloudflare, then re-run |
