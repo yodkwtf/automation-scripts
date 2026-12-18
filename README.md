@@ -6,7 +6,7 @@ A personal collection of  small, self-contained scripts to automate repetitive p
 
 | Folder | What it does |
 | --- | --- |
-| [netlify-subdomain-automation](netlify-subdomain-automation/) | Attaches `project-name.yourdomain.com` subdomains to projects on Netlify, Vercel, and/or Render, creates the matching Cloudflare DNS records, attaches the domain, and verifies SSL. Writes a JSON report mapping each old URL to its new one. |
+| [custom-subdomains](custom-subdomains/) | Attaches `project-name.yourdomain.com` subdomains to projects on Netlify, Vercel, and/or Render, creates the matching Cloudflare DNS records, attaches the domain, and verifies SSL. Writes a JSON report mapping each old URL to its new one. |
 
 ## Conventions
 
@@ -19,6 +19,6 @@ A personal collection of  small, self-contained scripts to automate repetitive p
 Open the folder for the script you want and follow its `SETUP.md`. For example:
 
 ```bash
-cd netlify-subdomain-automation
+cd custom-subdomains
 cat SETUP.md
 ```

@@ -50,7 +50,7 @@ function parseArgs(argv) {
 
 function printHelp() {
   console.log(`
-subdomain-automation (Netlify, Vercel, Render)
+custom-subdomains (Netlify, Vercel, Render)
 
   node src/index.js                    Process all eligible projects, every configured provider
   node src/index.js proj-a proj-b      Process only the named projects
@@ -332,7 +332,7 @@ async function main() {
   }
   const activeNames = active.map((p) => p.name);
 
-  logger.info(`${color.bold('subdomain-automation')}  ${color.dim(`root domain: ${config.rootDomain} | providers: ${activeNames.join(', ')}`)}`);
+  logger.info(`${color.bold('custom-subdomains')}  ${color.dim(`root domain: ${config.rootDomain} | providers: ${activeNames.join(', ')}`)}`);
   if (opts.dryRun) logger.info(color.yellow('DRY RUN: no changes will be made.'));
 
   // Resolve the Cloudflare zone once. CLOUDFLARE_ZONE_ID (optional) lets a token

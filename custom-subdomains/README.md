@@ -1,4 +1,4 @@
-# netlify-subdomain-automation
+# custom-subdomains
 
 Attach `project-name.yourdomain.com` subdomains to your projects on **Netlify,
 Vercel, and/or Render**, create the matching Cloudflare DNS records, and handle

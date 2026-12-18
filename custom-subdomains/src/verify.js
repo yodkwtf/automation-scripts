@@ -1,6 +1,6 @@
 // DNS propagation and TLS verification helpers.
 // DNS is checked against public resolvers (not the local cache) so we see what
-// Netlify's cert challenge will actually see. TLS is checked with a real handshake.
+// the host's cert challenge will actually see. TLS is checked with a real handshake.
 
 import { Resolver } from 'node:dns/promises';
 import tls from 'node:tls';

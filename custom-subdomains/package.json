@@ -1,7 +1,7 @@
 {
-  "name": "netlify-subdomain-automation",
+  "name": "custom-subdomains",
   "version": "1.0.0",
-  "description": "Attach project.rootdomain subdomains to Netlify sites and create the matching Cloudflare DNS records, with SSL verification.",
+  "description": "Attach project.rootdomain subdomains to projects on Netlify, Vercel, and Render and create the matching Cloudflare DNS records, with SSL verification.",
   "type": "module",
   "engines": {
     "node": ">=18"
