@@ -6,7 +6,7 @@ A personal collection of  small, self-contained scripts to automate repetitive p
 
 | Folder | What it does |
 | --- | --- |
-| netlify-subdomain-automation](netlify-subdomain-automation/) | Attaches `project-name.yourdomain.com` subdomains to Netlify sites, creates the matching Cloudflare DNS records, sets the subdomain as primary, and verifies SSL. Writes a JSON report mapping each old URL to its new one. |
+| [netlify-subdomain-automation](netlify-subdomain-automation/) | Attaches `project-name.yourdomain.com` subdomains to projects on Netlify, Vercel, and/or Render, creates the matching Cloudflare DNS records, attaches the domain, and verifies SSL. Writes a JSON report mapping each old URL to its new one. |
 
 ## Conventions
 

@@ -45,10 +45,20 @@ export function loadConfig() {
   const problems = [];
   if (!fileConfig.rootDomain) problems.push('config.json is missing "rootDomain" (e.g. "yodkwtf.com")');
 
-  const netlifyToken = process.env.NETLIFY_AUTH_TOKEN;
+  // Cloudflare holds the DNS zone, so its token is always required.
   const cloudflareToken = process.env.CLOUDFLARE_API_TOKEN;
-  if (!netlifyToken) problems.push('NETLIFY_AUTH_TOKEN is not set (see .env.example)');
   if (!cloudflareToken) problems.push('CLOUDFLARE_API_TOKEN is not set (see .env.example)');
+
+  // At least one hosting provider token must be present. Only providers with a
+  // token are active during a run.
+  const hosting = {
+    netlify: process.env.NETLIFY_AUTH_TOKEN || '',
+    vercel: process.env.VERCEL_TOKEN || '',
+    render: process.env.RENDER_API_KEY || '',
+  };
+  if (!hosting.netlify && !hosting.vercel && !hosting.render) {
+    problems.push('No hosting provider token set. Set at least one of NETLIFY_AUTH_TOKEN, VERCEL_TOKEN, or RENDER_API_KEY (see .env.example)');
+  }
 
   if (problems.length) {
     throw new Error(`Configuration problems:\n  - ${problems.join('\n  - ')}`);
@@ -69,10 +79,14 @@ export function loadConfig() {
       sslPollSeconds: timeouts.sslPollSeconds ?? 240,
       sslPollIntervalSeconds: timeouts.sslPollIntervalSeconds ?? 10,
     },
+    verifyConcurrency: Math.max(1, fileConfig.verifyConcurrency ?? 10),
     dnsResolvers: fileConfig.dnsResolvers || ['1.1.1.1', '8.8.8.8'],
+    vercelTeamId: process.env.VERCEL_TEAM_ID?.trim() || '',
     tokens: {
-      netlify: netlifyToken,
       cloudflare: cloudflareToken,
+      netlify: hosting.netlify,
+      vercel: hosting.vercel,
+      render: hosting.render,
     },
   };
 }

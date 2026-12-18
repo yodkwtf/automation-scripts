@@ -11,5 +11,6 @@
     "sslPollSeconds": 240,
     "sslPollIntervalSeconds": 10
   },
+  "verifyConcurrency": 10,
   "dnsResolvers": ["1.1.1.1", "8.8.8.8"]
 }

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// Entry point: attaches `<site>.<rootDomain>` subdomains to Netlify sites and
-// creates the matching Cloudflare DNS records, then verifies SSL.
+// Entry point: attaches `<project>.<rootDomain>` subdomains to projects hosted on
+// Netlify, Vercel, and/or Render, creates the matching Cloudflare DNS records,
+// and verifies SSL. DNS always lives in one Cloudflare zone.
 //
 // Usage:
-//   node src/index.js                      Process all eligible personal projects
-//   node src/index.js site-a site-b        Process only the named sites
-//   node src/index.js --sites a,b,c        Same, comma-separated
-//   node src/index.js --dry-run            Show what would happen, change nothing
-//   node src/index.js --no-ssl-wait        Trigger SSL but do not wait/verify
+//   node src/index.js                       Process all eligible projects (every configured provider)
+//   node src/index.js proj-a proj-b         Process only the named projects
+//   node src/index.js --sites a,b,c         Same, comma-separated
+//   node src/index.js --provider vercel     Limit to one or more providers (comma-separated)
+//   node src/index.js --dry-run             Show what would happen, change nothing
+//   node src/index.js --no-ssl-wait         Trigger SSL but do not wait/verify
 //   node src/index.js --help
 //
 // See SETUP.md for the full walkthrough.
@@ -16,104 +18,129 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { loadConfig, projectRoot } from './config.js';
-import { NetlifyClient } from './netlify.js';
 import { CloudflareClient } from './cloudflare.js';
+import { NetlifyProvider } from './providers/netlify.js';
+import { VercelProvider } from './providers/vercel.js';
+import { RenderProvider } from './providers/render.js';
 import { waitForDns, waitForTls, checkTls } from './verify.js';
 import { logger, color } from './logger.js';
 
+const KNOWN_PROVIDERS = ['netlify', 'vercel', 'render'];
+
 function parseArgs(argv) {
-  const opts = { dryRun: false, sslWait: true, help: false, names: [] };
+  const opts = { dryRun: false, sslWait: true, help: false, names: [], providers: [] };
+  const pushList = (target, value) => target.push(...value.split(',').map((s) => s.trim()).filter(Boolean));
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--no-ssl-wait') opts.sslWait = false;
     else if (arg === '--all') { /* default behavior, accepted for clarity */ }
-    else if (arg === '--sites') {
-      const list = argv[i + 1] || '';
-      opts.names.push(...list.split(',').map((s) => s.trim()).filter(Boolean));
-      i += 1;
-    } else if (arg.startsWith('--sites=')) {
-      opts.names.push(...arg.slice('--sites='.length).split(',').map((s) => s.trim()).filter(Boolean));
-    } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option: ${arg}`);
-    } else {
-      opts.names.push(arg);
-    }
+    else if (arg === '--sites') { pushList(opts.names, argv[i + 1] || ''); i += 1; }
+    else if (arg.startsWith('--sites=')) pushList(opts.names, arg.slice('--sites='.length));
+    else if (arg === '--provider') { pushList(opts.providers, argv[i + 1] || ''); i += 1; }
+    else if (arg.startsWith('--provider=')) pushList(opts.providers, arg.slice('--provider='.length));
+    else if (arg.startsWith('-')) throw new Error(`Unknown option: ${arg}`);
+    else opts.names.push(arg);
   }
   opts.selected = opts.names.length > 0;
+  opts.providers = opts.providers.map((p) => p.toLowerCase());
   return opts;
 }
 
 function printHelp() {
   console.log(`
-netlify-subdomain-automation
+subdomain-automation (Netlify, Vercel, Render)
 
-  node src/index.js                  Process all eligible personal projects
-  node src/index.js site-a site-b    Process only the named sites
-  node src/index.js --sites a,b,c    Same, comma-separated
-  node src/index.js --dry-run        Show what would happen, change nothing
-  node src/index.js --no-ssl-wait    Trigger SSL but do not wait/verify
+  node src/index.js                    Process all eligible projects, every configured provider
+  node src/index.js proj-a proj-b      Process only the named projects
+  node src/index.js --sites a,b,c      Same, comma-separated
+  node src/index.js --provider vercel  Limit to one or more providers (comma-separated)
+  node src/index.js --dry-run          Show what would happen, change nothing
+  node src/index.js --no-ssl-wait      Trigger SSL but do not wait/verify
   node src/index.js --help
 
 Config lives in config.json (rootDomain, timeouts). Tokens live in .env.
-See SETUP.md for the full walkthrough.
+A provider is active only when its token is set. See SETUP.md.
 `);
 }
 
-// Decides whether a site should be processed in "all" mode and why.
+// Decides whether a project should be processed in "all" mode and why.
 // Returns { eligible, reason, newUrl } where newUrl is the subdomain already in
-// place for skipped-but-done sites (so the CMS can still map them), or null.
-function classify(site, rootDomain) {
-  const fqdn = `${site.name}.${rootDomain}`;
-  const custom = (site.custom_domain || '').toLowerCase();
-  const aliases = (site.domain_aliases || []).map((a) => a.toLowerCase());
+// place for skipped-but-done projects (so the CMS can still map them), or null.
+function classify(project, rootDomain) {
+  const fqdn = `${project.name}.${rootDomain}`.toLowerCase();
+  const custom = project.customDomains || [];
 
   // Already pointed at its target subdomain (done manually before, or a prior run).
-  if (custom === fqdn || aliases.includes(fqdn)) {
+  if (custom.includes(fqdn)) {
     return { eligible: false, reason: 'already has its subdomain', newUrl: `https://${fqdn}` };
   }
   // No custom domain yet: a fresh personal project. Process it.
-  if (!custom) {
+  if (custom.length === 0) {
     return { eligible: true, reason: 'no custom domain yet', newUrl: null };
   }
   // On some other subdomain of the root domain: treat as already handled.
-  if (custom.endsWith(`.${rootDomain}`)) {
-    return { eligible: false, reason: `already on a ${rootDomain} subdomain (${custom})`, newUrl: `https://${custom}` };
+  const onRoot = custom.find((d) => d.endsWith(`.${rootDomain}`));
+  if (onRoot) {
+    return { eligible: false, reason: `already on a ${rootDomain} subdomain (${onRoot})`, newUrl: `https://${onRoot}` };
   }
   // A real external custom domain: a client site or the main site. Never touch.
-  return { eligible: false, reason: `has an external custom domain (${custom})`, newUrl: null };
+  return { eligible: false, reason: `has an external custom domain (${custom[0]})`, newUrl: null };
 }
 
-// Processes one site end to end. Mutates nothing when dryRun is true.
-async function processSite(site, ctx) {
-  const { config, cf, netlify, zoneId, opts } = ctx;
-  const { rootDomain, netlifySuffix } = config;
-
-  const label = site.name;
-  const fqdn = `${label}.${rootDomain}`;
-  const target = (site.default_domain || `${label}.${netlifySuffix}`).toLowerCase();
-
-  const record = {
-    name: label,
-    siteId: site.id,
-    oldUrl: `https://${target}`,
-    newUrl: `https://${fqdn}`,
+// Builds a fresh output record for a project.
+function newRecord(project, fqdn, overrides = {}) {
+  return {
+    provider: project.provider,
+    id: project.id,
+    name: project.name,
+    oldUrl: project.oldUrl,
+    newUrl: fqdn ? `https://${fqdn}` : null,
     status: 'pending',
     reason: '',
     dns: 'n/a',
     primary: 'n/a',
     ssl: 'n/a',
+    ...overrides,
   };
+}
 
-  logger.heading(`${label}  ${color.dim('->')}  ${fqdn}`);
+// Runs a function over items with a bounded number of concurrent workers.
+async function mapWithConcurrency(items, limit, fn) {
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const idx = next;
+      next += 1;
+      await fn(items[idx], idx);
+    }
+  }
+  const workers = Array.from({ length: Math.min(limit, items.length) }, worker);
+  await Promise.all(workers);
+}
+
+// PHASE 1: sets a project up (DNS, attach domain, trigger SSL) but does NOT wait
+// for the certificate. Returns a record whose status is one of:
+//   'provisioned' - setup done, certificate verification still pending (Phase 2)
+//   'dry-run'     - nothing changed (dry run)
+//   'failed'      - a setup step failed; the project is left in a re-runnable state
+async function setupProject(project, ctx) {
+  const { config, cf, zoneId, opts, providerByName } = ctx;
+  const { rootDomain } = config;
+  const provider = providerByName.get(project.provider);
+
+  const label = project.name;
+  const fqdn = `${label}.${rootDomain}`.toLowerCase();
+  const target = project.dnsTarget.toLowerCase();
+  const record = newRecord(project, fqdn);
+
+  logger.heading(`${color.dim(`[${project.provider}]`)} ${label}  ${color.dim('->')}  ${fqdn}`);
 
   // 1. Cloudflare DNS record (idempotent).
   try {
     const existing = await cf.findRecord(zoneId, 'CNAME', fqdn);
-    const conflicts = (await cf.listRecordsByName(zoneId, fqdn)).filter(
-      (r) => r.type !== 'CNAME',
-    );
+    const conflicts = (await cf.listRecordsByName(zoneId, fqdn)).filter((r) => r.type !== 'CNAME');
     if (conflicts.length) {
       record.status = 'failed';
       record.reason = `conflicting ${conflicts.map((r) => r.type).join('/')} record(s) on ${fqdn}; remove them first`;
@@ -126,24 +153,20 @@ async function processSite(site, ctx) {
       const correct = existing.content.replace(/\.$/, '').toLowerCase() === target && existing.proxied === config.cloudflare.proxied;
       if (correct) {
         record.dns = 'exists';
-        logger.ok(`DNS record already correct (CNAME ${label} -> ${target}, proxied ${config.cloudflare.proxied})`);
+        logger.ok(`DNS record already correct (CNAME ${label} -> ${target})`);
       } else if (opts.dryRun) {
         record.dns = 'would-update';
-        logger.step(`would update DNS record to CNAME ${label} -> ${target}, proxied ${config.cloudflare.proxied}`);
+        logger.step(`would update DNS record to CNAME ${label} -> ${target}`);
       } else {
-        await cf.updateRecord(zoneId, existing.id, {
-          type: 'CNAME', name: fqdn, content: target, proxied: config.cloudflare.proxied, ttl: config.cloudflare.ttl,
-        });
+        await cf.updateRecord(zoneId, existing.id, { type: 'CNAME', name: fqdn, content: target, proxied: config.cloudflare.proxied, ttl: config.cloudflare.ttl });
         record.dns = 'updated';
-        logger.ok(`DNS record updated (CNAME ${label} -> ${target}, proxied ${config.cloudflare.proxied})`);
+        logger.ok(`DNS record updated (CNAME ${label} -> ${target})`);
       }
     } else if (opts.dryRun) {
       record.dns = 'would-create';
-      logger.step(`would create DNS record CNAME ${label} -> ${target}, proxied ${config.cloudflare.proxied}`);
+      logger.step(`would create DNS record CNAME ${label} -> ${target}`);
     } else {
-      await cf.createRecord(zoneId, {
-        type: 'CNAME', name: fqdn, content: target, proxied: config.cloudflare.proxied, ttl: config.cloudflare.ttl,
-      });
+      await cf.createRecord(zoneId, { type: 'CNAME', name: fqdn, content: target, proxied: config.cloudflare.proxied, ttl: config.cloudflare.ttl });
       record.dns = 'created';
       logger.ok(`DNS record created (CNAME ${label} -> ${target}, proxied ${config.cloudflare.proxied})`);
     }
@@ -157,13 +180,13 @@ async function processSite(site, ctx) {
   if (opts.dryRun) {
     record.status = 'dry-run';
     record.reason = 'no changes made (dry run)';
-    record.primary = 'would-set';
+    record.primary = 'would-attach';
     record.ssl = 'would-verify';
-    logger.step(`would set primary domain to ${fqdn} and verify SSL`);
+    logger.step(`would attach ${fqdn} on ${project.provider} and verify SSL`);
     return record;
   }
 
-  // 2. Wait for DNS to propagate on public resolvers before touching SSL.
+  // 2. Wait for DNS to propagate on public resolvers before attaching/provisioning.
   logger.step('waiting for DNS to propagate on public resolvers...');
   const dnsResult = await waitForDns(fqdn, target, {
     servers: config.dnsResolvers,
@@ -172,85 +195,96 @@ async function processSite(site, ctx) {
   });
   if (!dnsResult.resolved) {
     record.status = 'failed';
-    record.reason = `DNS did not propagate within ${config.timeouts.dnsPollSeconds}s; re-run later to finish SSL`;
+    record.reason = `DNS did not propagate within ${config.timeouts.dnsPollSeconds}s; re-run later to finish`;
     logger.err(record.reason);
     return record;
   }
   logger.ok('DNS is resolving publicly');
 
-  // 3. Set the subdomain as the primary domain, keeping existing aliases.
+  // 3. Attach the subdomain to the project (Netlify sets it primary; Vercel and
+  //    Render add it as a serving domain, leaving the platform URL working).
   try {
-    const aliases = new Set(site.domain_aliases || []);
-    aliases.delete(fqdn);
-    await netlify.setPrimaryDomain(site.id, fqdn, Array.from(aliases));
-    record.primary = 'set';
-    logger.ok(`primary domain set to ${fqdn} (the ${netlifySuffix} URL now redirects to it)`);
+    const result = await provider.attachDomain(project, fqdn);
+    record.primary = result.primary;
+    logger.ok(`${fqdn} attached${result.note ? ` (${result.note})` : ''}`);
   } catch (err) {
     record.status = 'failed';
-    record.reason = `set primary domain: ${err.message}`;
+    record.reason = `attach domain: ${err.message}`;
     logger.err(record.reason);
     return record;
   }
 
-  // 4. Provision the certificate.
+  // 4. Trigger certificate provisioning where the provider needs it (Netlify).
+  //    Do NOT wait here; Phase 2 verifies the certificate concurrently.
   try {
-    await netlify.provisionSSL(site.id);
-    logger.step('SSL provisioning requested');
+    await provider.triggerSsl(project);
+    logger.step('SSL provisioning requested (verification deferred to the end)');
   } catch (err) {
-    // A stale cert record makes Netlify ask for a certificate parameter. Flag it clearly.
     if (/certificate parameter is required/i.test(err.message)) {
-      record.ssl = 'needs-reset';
-      record.reason = 'Netlify reports a stale certificate; reset SSL for this site in Domain management, then re-run';
+      record._sslNote = 'needs-reset';
+      record.reason = 'provider reports a stale certificate; reset SSL for this project, then re-run';
       logger.warn(record.reason);
     } else {
       logger.warn(`SSL provisioning request failed: ${err.message} (will still verify)`);
     }
   }
 
-  // 5. Verify SSL with a real TLS handshake (unless the user opted out).
-  if (!opts.sslWait) {
-    const quick = await checkTls(fqdn);
-    record.ssl = quick.ok ? 'active' : 'pending';
-    record.status = quick.ok ? 'updated' : 'updated-ssl-pending';
-    record.reason = quick.ok ? 'done' : `SSL not yet valid: ${quick.reason}`;
-    (quick.ok ? logger.ok : logger.warn)(`SSL ${quick.ok ? 'active' : 'pending'} (${quick.reason})`);
-    return record;
-  }
-
-  logger.step('verifying SSL certificate...');
-  const tlsResult = await waitForTls(fqdn, {
-    timeoutSeconds: config.timeouts.sslPollSeconds,
-    intervalSeconds: config.timeouts.sslPollIntervalSeconds,
-  });
-  if (tlsResult.ok) {
-    record.ssl = 'active';
-    record.status = 'updated';
-    record.reason = 'done';
-    logger.ok(`SSL verified: https://${fqdn} serves a valid certificate`);
-  } else {
-    record.ssl = record.ssl === 'needs-reset' ? 'needs-reset' : 'pending';
-    record.status = 'updated-ssl-pending';
-    if (!record.reason) record.reason = `SSL not valid within ${config.timeouts.sslPollSeconds}s: ${tlsResult.reason}; re-run to re-check`;
-    logger.warn(record.reason);
-  }
+  record.status = 'provisioned';
+  record.ssl = 'pending';
   return record;
+}
+
+// PHASE 2: verifies the certificate for every provisioned project concurrently,
+// so one slow cert never blocks another. Updates records in place.
+async function verifyCertificates(records, ctx) {
+  const { config, opts } = ctx;
+  const pending = records.filter((r) => r.status === 'provisioned');
+  if (pending.length === 0) return;
+
+  logger.heading(
+    `Phase 2: verifying SSL for ${pending.length} project(s) ${opts.sslWait ? `(up to ${config.timeouts.sslPollSeconds}s each, ${config.verifyConcurrency} at a time)` : '(quick check)'}`,
+  );
+
+  await mapWithConcurrency(pending, config.verifyConcurrency, async (record) => {
+    const fqdn = record.newUrl.replace(/^https:\/\//, '');
+    const result = opts.sslWait
+      ? await waitForTls(fqdn, { timeoutSeconds: config.timeouts.sslPollSeconds, intervalSeconds: config.timeouts.sslPollIntervalSeconds })
+      : await checkTls(fqdn);
+
+    if (result.ok) {
+      record.ssl = 'active';
+      record.status = 'updated';
+      record.reason = 'done';
+      logger.ok(`${fqdn}: SSL active`);
+    } else {
+      record.status = 'updated-ssl-pending';
+      record.ssl = record._sslNote === 'needs-reset' ? 'needs-reset' : 'pending';
+      if (!record.reason) {
+        record.reason = opts.sslWait
+          ? `SSL not valid within ${config.timeouts.sslPollSeconds}s: ${result.reason}; re-run to re-check`
+          : `SSL not yet valid: ${result.reason}; re-run to re-check`;
+      }
+      logger.warn(`${fqdn}: SSL pending (${result.reason})`);
+    }
+    delete record._sslNote;
+  });
 }
 
 function printSummary(records) {
   logger.heading('Summary');
   const pad = (s, n) => String(s).padEnd(n);
   const nameW = Math.max(12, ...records.map((r) => r.name.length));
-  console.log(`  ${pad('SITE', nameW)}  ${pad('STATUS', 22)}  REASON`);
+  console.log(`  ${pad('PROJECT', nameW)}  ${pad('PROVIDER', 9)}  ${pad('STATUS', 22)}  REASON`);
   for (const r of records) {
     const tint = r.status === 'updated' ? color.green
       : r.status.startsWith('skipped') ? color.dim
       : r.status === 'failed' ? color.red
       : color.yellow;
-    console.log(`  ${pad(r.name, nameW)}  ${tint(pad(r.status, 22))}  ${color.dim(r.reason || '')}`);
+    console.log(`  ${pad(r.name, nameW)}  ${color.dim(pad(r.provider, 9))}  ${tint(pad(r.status, 22))}  ${color.dim(r.reason || '')}`);
   }
 }
 
-function writeOutput(records, opts) {
+function writeOutput(records, opts, activeProviders) {
   const outDir = join(projectRoot, 'output');
   mkdirSync(outDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -258,12 +292,12 @@ function writeOutput(records, opts) {
   const payload = {
     generatedAt: new Date().toISOString(),
     mode: opts.selected ? 'selected' : 'all',
+    providers: activeProviders,
     dryRun: opts.dryRun,
     count: records.length,
     sites: records,
   };
   writeFileSync(file, JSON.stringify(payload, null, 2));
-  // Also keep a stable pointer to the most recent run for the CMS automation.
   writeFileSync(join(outDir, 'latest.json'), JSON.stringify(payload, null, 2));
   return file;
 }
@@ -276,14 +310,33 @@ async function main() {
   }
 
   const config = loadConfig();
-  const netlify = new NetlifyClient(config.tokens.netlify);
   const cf = new CloudflareClient(config.tokens.cloudflare);
 
-  logger.info(`${color.bold('netlify-subdomain-automation')}  ${color.dim(`root domain: ${config.rootDomain}`)}`);
+  // Validate any requested provider names.
+  for (const name of opts.providers) {
+    if (!KNOWN_PROVIDERS.includes(name)) {
+      throw new Error(`Unknown provider "${name}". Known providers: ${KNOWN_PROVIDERS.join(', ')}`);
+    }
+  }
+
+  // Build the set of active providers: configured (token set), and matching the
+  // optional --provider filter.
+  const all = [new NetlifyProvider(config), new VercelProvider(config), new RenderProvider(config)];
+  let active = all.filter((p) => p.isConfigured());
+  if (opts.providers.length) {
+    for (const name of opts.providers) {
+      const p = all.find((x) => x.name === name);
+      if (!p.isConfigured()) throw new Error(`Provider "${name}" was requested but its token is not set (see .env.example).`);
+    }
+    active = active.filter((p) => opts.providers.includes(p.name));
+  }
+  const activeNames = active.map((p) => p.name);
+
+  logger.info(`${color.bold('subdomain-automation')}  ${color.dim(`root domain: ${config.rootDomain} | providers: ${activeNames.join(', ')}`)}`);
   if (opts.dryRun) logger.info(color.yellow('DRY RUN: no changes will be made.'));
 
-  // Resolve the Cloudflare zone for the root domain once.
-  // CLOUDFLARE_ZONE_ID (optional) lets a token without Zone:Read still work.
+  // Resolve the Cloudflare zone once. CLOUDFLARE_ZONE_ID (optional) lets a token
+  // without Zone:Read still work.
   let zoneId = process.env.CLOUDFLARE_ZONE_ID?.trim();
   if (!zoneId) {
     zoneId = await cf.getZoneId(config.rootDomain);
@@ -292,77 +345,102 @@ async function main() {
     }
   }
 
-  logger.info(color.dim('fetching sites from Netlify...'));
-  const allSites = await netlify.listSites();
+  // Gather projects from every active provider (also live-tests each token).
+  const providerByName = new Map();
+  const allProjects = [];
+  for (const provider of active) {
+    providerByName.set(provider.name, provider);
+    logger.info(color.dim(`fetching projects from ${provider.name}...`));
+    const projects = await provider.listProjects();
+    logger.info(color.dim(`  ${projects.length} from ${provider.name}`));
+    allProjects.push(...projects);
+  }
 
-  // Build the working set and the record list.
   const records = [];
   let toProcess = [];
 
   if (opts.selected) {
-    // Selected mode: only the named sites. Report names that do not exist.
-    const byName = new Map(allSites.map((s) => [s.name.toLowerCase(), s]));
-    for (const name of opts.names) {
-      const site = byName.get(name.toLowerCase());
-      if (!site) {
-        records.push({
-          name, siteId: null, oldUrl: null, newUrl: null,
-          status: 'failed', reason: 'no Netlify site with this name', dns: 'n/a', primary: 'n/a', ssl: 'n/a',
-        });
+    // Selected mode: only the named projects, across all active providers.
+    const wanted = new Set(opts.names.map((n) => n.toLowerCase()));
+    const matched = new Set();
+    for (const project of allProjects) {
+      if (!wanted.has(project.name.toLowerCase())) continue;
+      matched.add(project.name.toLowerCase());
+      // Safety: never overwrite an external custom domain even if named explicitly.
+      const verdict = classify(project, config.rootDomain);
+      if (!verdict.eligible && verdict.reason.startsWith('has an external')) {
+        records.push(newRecord(project, null, { status: 'skipped', reason: `${verdict.reason}; refusing to change it` }));
         continue;
       }
-      // Safety: never overwrite an external custom domain even if named explicitly.
-      const external = site.custom_domain && !site.custom_domain.toLowerCase().endsWith(`.${config.rootDomain}`) && site.custom_domain.toLowerCase() !== config.rootDomain;
-      if (external) {
+      toProcess.push(project);
+    }
+    for (const name of opts.names) {
+      if (!matched.has(name.toLowerCase())) {
         records.push({
-          name: site.name, siteId: site.id,
-          oldUrl: `https://${site.default_domain}`, newUrl: null,
-          status: 'skipped', reason: `has an external custom domain (${site.custom_domain}); refusing to change it`,
+          provider: 'n/a', id: null, name, oldUrl: null, newUrl: null,
+          status: 'failed', reason: 'no project with this name on the active provider(s)',
           dns: 'n/a', primary: 'n/a', ssl: 'n/a',
         });
-        continue;
       }
-      toProcess.push(site);
     }
   } else {
-    // All mode: classify every site; keep the skip records for visibility.
-    for (const site of allSites) {
-      const verdict = classify(site, config.rootDomain);
+    // All mode: classify every project; keep the skip records for visibility.
+    for (const project of allProjects) {
+      const verdict = classify(project, config.rootDomain);
       if (verdict.eligible) {
-        toProcess.push(site);
+        toProcess.push(project);
       } else {
-        records.push({
-          name: site.name, siteId: site.id,
-          oldUrl: `https://${site.default_domain}`,
-          newUrl: verdict.newUrl,
-          status: 'skipped', reason: verdict.reason,
-          dns: 'n/a', primary: 'n/a', ssl: 'n/a',
-        });
+        records.push(newRecord(project, null, { status: 'skipped', reason: verdict.reason, newUrl: verdict.newUrl }));
       }
     }
   }
 
-  logger.info(color.dim(`${toProcess.length} site(s) to process, ${records.length} skipped up front.`));
+  // Detect name collisions: two projects (on different providers) wanting the
+  // same subdomain. Keep the first, flag the rest instead of fighting over DNS.
+  const claimed = new Map();
+  const deduped = [];
+  for (const project of toProcess) {
+    const key = project.name.toLowerCase();
+    if (claimed.has(key)) {
+      const first = claimed.get(key);
+      const fqdn = `${project.name}.${config.rootDomain}`;
+      records.push(newRecord(project, null, {
+        status: 'failed',
+        reason: `name collides with the ${first.provider} project of the same name for ${fqdn}; rename one or run them separately`,
+      }));
+      continue;
+    }
+    claimed.set(key, project);
+    deduped.push(project);
+  }
+  toProcess = deduped;
 
-  const ctx = { config, cf, netlify, zoneId, opts };
-  for (const site of toProcess) {
+  logger.info(color.dim(`${toProcess.length} project(s) to process, ${records.length} skipped or flagged up front.`));
+
+  const ctx = { config, cf, zoneId, opts, providerByName };
+
+  // PHASE 1: set every project up. Sequential so provider/Cloudflare mutations
+  // stay polite; no cert waiting happens here.
+  if (toProcess.length) logger.heading(`Phase 1: setting up ${toProcess.length} project(s)`);
+  for (const project of toProcess) {
     try {
-      records.push(await processSite(site, ctx));
+      records.push(await setupProject(project, ctx));
     } catch (err) {
-      records.push({
-        name: site.name, siteId: site.id,
-        oldUrl: `https://${site.default_domain}`, newUrl: `https://${site.name}.${config.rootDomain}`,
-        status: 'failed', reason: err.message, dns: 'n/a', primary: 'n/a', ssl: 'n/a',
-      });
-      logger.err(`${site.name}: ${err.message}`);
+      records.push(newRecord(project, `${project.name}.${config.rootDomain}`, { status: 'failed', reason: err.message }));
+      logger.err(`${project.name}: ${err.message}`);
     }
   }
 
-  // Sort for a stable, readable output: processed first, then skipped.
+  // PHASE 2: verify all provisioned certificates at once (skipped on dry run).
+  if (!opts.dryRun) {
+    await verifyCertificates(records, ctx);
+  }
+
+  for (const r of records) delete r._sslNote;
   records.sort((a, b) => a.name.localeCompare(b.name));
 
   printSummary(records);
-  const file = writeOutput(records, opts);
+  const file = writeOutput(records, opts, activeNames);
   logger.heading('Output');
   logger.info(`  ${color.cyan(file)}`);
   logger.info(`  ${color.dim('(also written to output/latest.json)')}`);
