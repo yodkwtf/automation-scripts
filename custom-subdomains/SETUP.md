@@ -122,10 +122,10 @@ New here, read this section once. Coming back later and just need a command? Jum
 
 ### First, a dry run
 
-This makes no changes - it only shows what it would do and which projects it would skip and why.
+This makes no changes - it only shows what it would do and which projects it would skip and why. The commands in this guide use the `package.json` scripts (`npm start`, `npm run dry`, `npm run prune`); pass extra arguments after `--`.
 
 ```bash
-node src/index.js --dry-run
+npm run dry
 ```
 
 ### Then the one command that does everything
@@ -211,11 +211,11 @@ INTERVAL=3900 ./run-until-done.sh        # change the wait between passes (secon
 If you would rather drive each pass yourself instead of using the wrapper:
 
 ```bash
-node src/index.js                        # one pass, all configured providers
-node src/index.js cinematica paywise     # only specific projects
-node src/index.js --sites cinematica,paywise
-node src/index.js --provider vercel      # limit to one or more providers
-node src/index.js --no-ssl-wait          # trigger SSL but do not wait to verify
+npm start                                # one pass, all configured providers
+npm start -- cinematica paywise          # only specific projects
+npm start -- --sites cinematica,paywise
+npm start -- --provider vercel           # limit to one or more providers
+npm start -- --no-ssl-wait               # trigger SSL but do not wait to verify
 ```
 
 A single pass sets up every eligible project (DNS, attach domain, trigger SSL), verifies all certificates concurrently at the end, and - if Netlify's hourly limit deferred some - exits with code `10` so you know to run it again later. The wrapper above is just this command on a loop.
@@ -320,8 +320,8 @@ It is **safe by design**:
 - It **reports only by default** and deletes nothing unless you pass `--delete`.
 
 ```bash
-node src/prune.js             # report stale records, change nothing
-node src/prune.js --delete    # delete the stale records it found
+npm run prune                 # report stale records, change nothing
+npm run prune -- --delete     # delete the stale records it found
 ```
 
 How it decides something is stale:
@@ -346,7 +346,7 @@ cp .env.example .env               # create your private token file, then edit i
 **Preview (changes nothing)**
 
 ```bash
-node src/index.js --dry-run        # show what it would do and what it would skip
+npm run dry                        # show what it would do and what it would skip
 ```
 
 **Run it (the main thing)**
@@ -383,9 +383,9 @@ nohup ./run-until-done.sh > run.log 2>&1 &
 **Run just part of it, or by hand**
 
 ```bash
-node src/index.js                        # one pass, every configured provider
-node src/index.js cinematica paywise     # only these projects
-node src/index.js --provider netlify     # only one provider (netlify, vercel, or render)
+npm start                                # one pass, every configured provider
+npm start -- cinematica paywise          # only these projects
+npm start -- --provider netlify          # only one provider (netlify, vercel, or render)
 ./run-until-done.sh --provider netlify   # loop, but only Netlify
 INTERVAL=3900 ./run-until-done.sh        # change the wait between passes (seconds)
 ```
@@ -393,15 +393,15 @@ INTERVAL=3900 ./run-until-done.sh        # change the wait between passes (secon
 **Clean up stale DNS (after deleting a project on its host)**
 
 ```bash
-node src/prune.js                  # report CNAMEs with no matching project (changes nothing)
-node src/prune.js --delete         # delete those stale records
+npm run prune                      # report CNAMEs with no matching project (changes nothing)
+npm run prune -- --delete          # delete those stale records
 ```
 
 ## Troubleshooting
 
 | Symptom | What it means | Fix |
 | --- | --- | --- |
-| Project stuck on `updated-ssl-pending` | DNS or the certificate did not finish within the timeout | Re-run for that one project (`node src/index.js <name>`); it skips straight to re-verifying SSL |
+| Project stuck on `updated-ssl-pending` | DNS or the certificate did not finish within the timeout | Re-run for that one project (`npm start -- <name>`); it skips straight to re-verifying SSL |
 | Projects showing `deferred` / `can only be changed 3 times per hour` | Netlify's free plan caps primary-domain changes at ~3/hour; the rest are deferred to a later pass | Expected on a large batch. Use `./run-until-done.sh` to loop automatically until done, re-run manually each hour, or upgrade the Netlify plan to remove the limit |
 | `provider reports a stale certificate` / "certificate parameter is required" | The project has an old certificate record (Netlify) | In Netlify, open the site's **Domain management > HTTPS**, reset or renew the certificate, then re-run |
 | `name collides with the <provider> project ...` | Two projects of the same name want the same subdomain | Rename one project, or run each with its own `--provider` flag |

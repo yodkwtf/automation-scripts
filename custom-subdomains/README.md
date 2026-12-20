@@ -7,7 +7,7 @@ the domain attachment and SSL verification. DNS stays in one Cloudflare zone.
 ```bash
 cp .env.example .env               # Cloudflare token + at least one host token
 # edit config.json -> set rootDomain
-node src/index.js --dry-run        # preview, no changes
+npm run dry                        # preview, no changes
 
 # the one command that does it all, unattended:
 nohup ./run-until-done.sh > run.log 2>&1 &
@@ -19,17 +19,18 @@ pass, and Netlify (capped by its free plan at ~3 primary-domain changes/hour) is
 attached automatically a few per hour across repeated passes until done. It keeps
 running after you close the terminal and stops on its own when finished.
 
-Prefer to drive each pass yourself? Run `node src/index.js` (optionally with
-project names, `--sites`, or `--provider`); over-limit Netlify projects come back
-as `deferred` and the run exits `10`, so you just run it again later.
+Prefer to drive each pass yourself? Run `npm start` (optionally with project
+names or flags after `--`, e.g. `npm start -- --provider vercel`); over-limit
+Netlify projects come back as `deferred` and the run exits `10`, so you just run
+it again later.
 
 Each run writes a report to `output/latest.json` mapping every project's old
 platform URL to its new subdomain URL, with a per-project `provider`, `status`,
 and a `live` boolean. For a downstream link update (e.g. a CMS), filter on
 `live` (optionally also `ssl === "active"`), not `status` - see SETUP.md.
 
-**Clean up after deleting a project:** `node src/prune.js` reports stale Cloudflare
-CNAMEs that no longer have a matching project (add `--delete` to remove them). It
+**Clean up after deleting a project:** `npm run prune` reports stale Cloudflare
+CNAMEs that no longer have a matching project (add `-- --delete` to remove them). It
 only touches CNAMEs pointing at a provider target and never your apex/www/email.
 
 Full walkthrough, including where to get each token: see [SETUP.md](SETUP.md).
