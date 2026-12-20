@@ -32,6 +32,20 @@ cd "$(dirname "$0")"
 INTERVAL="${INTERVAL:-3900}"        # seconds between passes; 65 min by default
 RETRY_INTERVAL="${RETRY_INTERVAL:-120}" # seconds to wait after a transient error
 
+# Wait for $1 seconds of REAL (wall-clock) time, resilient to the Mac sleeping.
+# Plain `sleep N` on macOS pauses while the system is asleep, so a 65-minute wait
+# could take many real hours if the laptop naps - and Netlify's hourly limit
+# resets on real time, so those windows get wasted. Instead we compute a target
+# clock time and poll in short chunks: when the Mac wakes, the next check sees the
+# target has already passed (the clock advanced during sleep) and returns at once.
+wait_until() {
+  local target=$(( $(date +%s) + $1 ))
+  local remaining
+  while remaining=$(( target - $(date +%s) )); [ "$remaining" -gt 0 ]; do
+    if [ "$remaining" -gt 60 ]; then sleep 60; else sleep "$remaining"; fi
+  done
+}
+
 while true; do
   echo "[run-until-done] $(date): starting a pass"
   node src/index.js "$@"
@@ -41,11 +55,11 @@ while true; do
     echo "[run-until-done] $(date): all done."
     break
   elif [ "$code" -eq 10 ]; then
-    echo "[run-until-done] $(date): Netlify hourly limit hit; sleeping ${INTERVAL}s then continuing..."
-    sleep "$INTERVAL"
+    echo "[run-until-done] $(date): Netlify hourly limit hit; waiting ~${INTERVAL}s (real time) then continuing..."
+    wait_until "$INTERVAL"
   elif [ "$code" -eq 20 ]; then
     echo "[run-until-done] $(date): transient/network error; retrying in ${RETRY_INTERVAL}s..."
-    sleep "$RETRY_INTERVAL"
+    wait_until "$RETRY_INTERVAL"
   else
     echo "[run-until-done] $(date): script exited with code $code; stopping so you can look." >&2
     exit "$code"

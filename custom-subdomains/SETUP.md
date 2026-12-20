@@ -158,18 +158,20 @@ That one line handles the whole job end to end, unattended:
 | --- | --- |
 | You close the terminal window (lid open) | Yes - `nohup` and `&` keep it alive |
 | Lid open and you are using the Mac | Yes |
-| Lid closed | No - the Mac sleeps, so it pauses; reopen the lid and it resumes on its own |
-| On battery and left idle | May sleep and pause; wakes and resumes when you come back |
+| Lid closed | No - the Mac sleeps, so it pauses; reopen the lid and within a minute it runs the next pass |
+| On battery and left idle | May sleep and pause; wakes and continues when you come back |
 | Plugged in, started with `caffeinate` (below) | Keeps running continuously |
 | Fully powered off (battery died / shut down) | Stops - just run the start command again; it resumes from where it was |
 
-**To keep it awake and finish faster** (optional), start it with `caffeinate`, which asks macOS not to sleep while the job runs. Note it only holds while **plugged in**, and it does **not** stop lid-close sleep, so leave the lid open:
+The wait between passes is measured against the **real clock**, not awake time, so when the Mac wakes it checks the time and, if the next window is already due, runs the next pass **immediately** (within ~60s) rather than waiting out the remainder. So a nap only costs you the time the Mac was actually asleep.
+
+**But a window that opens while the Mac is asleep is still missed** (nothing can run while it sleeps), and Netlify's 3/hour limit resets on real time. So to not waste any hourly windows on a big batch, keep the Mac **awake, plugged in, and lid open**. Start it with `caffeinate`, which asks macOS not to sleep while the job runs (it only holds on AC power, and it does not stop lid-close sleep, so stay plugged in and leave the lid open):
 
 ```bash
 caffeinate -s nohup ./run-until-done.sh > run.log 2>&1 &
 ```
 
-With a large batch (e.g. ~118 Netlify projects at 3/hour, roughly 40 hours of active passes), staying awake lets the passes run back-to-back instead of spreading across several days. Either way it finishes on its own.
+With a large batch (e.g. ~118 Netlify projects at 3/hour, roughly 40 hours of active passes), staying awake lets the passes run back-to-back. If the Mac does sleep, it still finishes on its own, just over more calendar time.
 
 That is all you need. The rest of this section is optional.
 
