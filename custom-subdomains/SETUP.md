@@ -142,16 +142,33 @@ That one line handles the whole job end to end, unattended:
 
 That is all you need. The rest of this section is optional.
 
-### Optional: watching and controlling it
+### Watching, stopping, and re-running it
+
+**Watch progress:**
 
 ```bash
-tail -f run.log            # watch progress
-jobs                       # confirm it is still running in this shell
+tail -f run.log            # live log
+pgrep -fl run-until-done   # confirm it is still running (shows the pid)
 ```
 
-To stop it early, find it with `pgrep -f run-until-done` and `kill` that process id.
+**Stop it.** Kill the loop, and separately kill a pass if one happens to be running at that moment:
 
-You can also narrow or re-tune the wrapper:
+```bash
+pkill -f run-until-done.sh      # stop the hourly loop
+pkill -f 'node src/index.js'    # stop a pass in progress (harmless if none)
+```
+
+This works whether the loop is between passes or mid-pass. (A plain `kill` on the background job only stops the wrapper; a `node` pass it already launched would keep going, which is why the second `pkill` is there.)
+
+Stopping is always safe: every step is idempotent, so nothing is left half-broken. A project whose DNS record was created but not yet attached is simply finished on the next run.
+
+**Re-run after stopping.** Just start the same command again; it resumes where it left off (already-attached projects are skipped, deferred ones are retried):
+
+```bash
+nohup ./run-until-done.sh > run.log 2>&1 &
+```
+
+**Narrow or re-tune it:**
 
 ```bash
 ./run-until-done.sh --provider netlify   # only Netlify
@@ -220,7 +237,8 @@ Shape:
       "reason": "done",
       "dns": "created",
       "primary": "set",
-      "ssl": "active"
+      "ssl": "active",
+      "live": true
     }
   ]
 }
@@ -239,7 +257,24 @@ When any project is `deferred`, the run exits with code `10` (the wrapper uses t
 
 The `primary` field shows how the domain was attached: `set` (made the primary domain, the default on Netlify) or `alias` (added as a serving domain, the only mode on Vercel/Render, and optional on Netlify when a primary custom domain already exists).
 
-For the CMS update, filter to `status === "updated"` and map `oldUrl` to `newUrl`.
+### Feeding the CMS: use `live`, not `status`
+
+Do **not** filter on `status === "updated"`. `status` describes what *this pass* did, and the batch runs over many passes: a project attached in an earlier pass comes back as `skipped` ("already has its subdomain"), so by the time the whole batch is finished almost everything is `skipped`, not `updated`. Filtering on `updated` would miss nearly all of them.
+
+Instead use the **`live`** boolean. It is `true` whenever the subdomain is attached and is the project's canonical URL, regardless of which pass did it (and `false` for `deferred`, `failed`, external-domain skips, and dry runs). So:
+
+```js
+// in the CMS updater, reading output/latest.json
+sites.filter((s) => s.live).forEach((s) => updateLink(s.oldUrl, s.newUrl));
+```
+
+If you want to be strict and only swap a link once HTTPS is confirmed, add the `ssl` check (every pass re-confirms the certificate for already-attached projects, so this stays accurate):
+
+```js
+sites.filter((s) => s.live && s.ssl === 'active').forEach((s) => updateLink(s.oldUrl, s.newUrl));
+```
+
+Read `output/latest.json` after the run (or the wrapper) has finished. In the default "all providers, all projects" run it lists every project, so it is a complete picture; a `--provider` or named-project run only lists what it touched.
 
 ## Troubleshooting
 
@@ -254,6 +289,7 @@ For the CMS update, filter to `status === "updated"` and map `oldUrl` to `newUrl
 | `Provider "x" was requested but its token is not set` | You passed `--provider x` without setting its token | Add the token to `.env`, or drop it from `--provider` |
 | DNS never resolves | Nameservers may not point to Cloudflare, or the record landed in the wrong zone | Confirm the domain's nameservers point to Cloudflare and the record is in the expected zone; propagation is usually seconds to minutes but can take longer |
 | HTTPS still fails in the browser after a reported success | The Cloudflare record is probably proxied (orange cloud) | Switch the record to grey-cloud (DNS only); if you enabled the proxy deliberately, start from DNS only so the host's certificate and Cloudflare's edge agree |
+| Cloudflare **Error 1000 "DNS points to prohibited IP"** in the browser | The record is **proxied (orange cloud)**; Vercel/Netlify need DNS-only | In Cloudflare DNS, click the orange cloud next to that record to make it grey (DNS only), wait a minute, reload. The script keeps records it creates or updates grey, but does not retouch already-attached projects, so a hand-made orange record must be flipped manually |
 
 ## Reusing this for a different domain or account
 

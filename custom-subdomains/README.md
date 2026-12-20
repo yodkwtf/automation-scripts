@@ -24,8 +24,9 @@ project names, `--sites`, or `--provider`); over-limit Netlify projects come bac
 as `deferred` and the run exits `10`, so you just run it again later.
 
 Each run writes a report to `output/latest.json` mapping every project's old
-platform URL to its new subdomain URL, with a per-project `provider` and
-`status`, for feeding a downstream link update (e.g. a CMS).
+platform URL to its new subdomain URL, with a per-project `provider`, `status`,
+and a `live` boolean. For a downstream link update (e.g. a CMS), filter on
+`live` (optionally also `ssl === "active"`), not `status` - see SETUP.md.
 
 Full walkthrough, including where to get each token: see [SETUP.md](SETUP.md).
 

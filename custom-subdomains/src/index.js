@@ -27,6 +27,16 @@ import { logger, color } from './logger.js';
 
 const KNOWN_PROVIDERS = ['netlify', 'vercel', 'render'];
 
+// A project name becomes the subdomain label, so it must be DNS-safe. Netlify
+// names always are; Vercel/Render names could in theory contain characters that
+// would produce an invalid hostname. Allow letters, digits, hyphens, and dots
+// (for nested labels), with no leading/trailing hyphen or dot in any label.
+function isValidSubdomainLabel(name) {
+  const n = String(name).toLowerCase();
+  if (n.length === 0 || n.length > 253) return false;
+  return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(n);
+}
+
 function parseArgs(argv) {
   const opts = { dryRun: false, sslWait: true, help: false, names: [], providers: [] };
   const pushList = (target, value) => target.push(...value.split(',').map((s) => s.trim()).filter(Boolean));
@@ -134,6 +144,15 @@ async function setupProject(project, ctx) {
   const fqdn = `${label}.${rootDomain}`.toLowerCase();
   const target = project.dnsTarget.toLowerCase();
   const record = newRecord(project, fqdn);
+
+  // Guard: the project name must be a valid subdomain label.
+  if (!isValidSubdomainLabel(label)) {
+    record.status = 'failed';
+    record.reason = `project name "${label}" is not a valid subdomain label; rename it to use only letters, digits, and hyphens`;
+    logger.heading(`${color.dim(`[${project.provider}]`)} ${label}`);
+    logger.err(record.reason);
+    return record;
+  }
 
   // If the Netlify hourly primary-domain limit was already hit earlier this run,
   // defer the remaining Netlify projects immediately (no wasted DNS polling).
@@ -254,19 +273,37 @@ async function setupProject(project, ctx) {
   return record;
 }
 
-// PHASE 2: verifies the certificate for every provisioned project concurrently,
-// so one slow cert never blocks another. Updates records in place.
+// PHASE 2: verifies certificates concurrently. Projects attached this pass are
+// polled until their cert is valid (or the timeout). Projects already attached in
+// an earlier pass (skipped, with a newUrl) get a quick read-only check so their
+// `ssl` field is accurate in the report, without changing their status. Updates
+// records in place.
 async function verifyCertificates(records, ctx) {
   const { config, opts } = ctx;
-  const pending = records.filter((r) => r.status === 'provisioned');
-  if (pending.length === 0) return;
+  const toPoll = records.filter((r) => r.status === 'provisioned');
+  const toConfirm = records.filter((r) => r.status === 'skipped' && r.newUrl != null);
+  if (toPoll.length === 0 && toConfirm.length === 0) return;
 
   logger.heading(
-    `Phase 2: verifying SSL for ${pending.length} project(s) ${opts.sslWait ? `(up to ${config.timeouts.sslPollSeconds}s each, ${config.verifyConcurrency} at a time)` : '(quick check)'}`,
+    `Phase 2: verifying SSL for ${toPoll.length} new + ${toConfirm.length} already-attached project(s), ${config.verifyConcurrency} at a time`,
   );
 
-  await mapWithConcurrency(pending, config.verifyConcurrency, async (record) => {
+  const targets = [
+    ...toPoll.map((record) => ({ record, mode: 'poll' })),
+    ...toConfirm.map((record) => ({ record, mode: 'confirm' })),
+  ];
+
+  await mapWithConcurrency(targets, config.verifyConcurrency, async ({ record, mode }) => {
     const fqdn = record.newUrl.replace(/^https:\/\//, '');
+
+    if (mode === 'confirm') {
+      // Already attached before this run: just refresh the ssl field, read-only.
+      const quick = await checkTls(fqdn);
+      record.ssl = quick.ok ? 'active' : 'pending';
+      if (!quick.ok) logger.warn(`${fqdn}: already attached but SSL not valid yet (${quick.reason})`);
+      return;
+    }
+
     const result = opts.sslWait
       ? await waitForTls(fqdn, { timeoutSeconds: config.timeouts.sslPollSeconds, intervalSeconds: config.timeouts.sslPollIntervalSeconds })
       : await checkTls(fqdn);
@@ -417,16 +454,25 @@ async function main() {
 
   // Detect name collisions: two projects (on different providers) wanting the
   // same subdomain. Keep the first, flag the rest instead of fighting over DNS.
+  // Seed with names already attached in a previous pass (skipped, with a newUrl)
+  // so an eligible project on another provider cannot hijack a live subdomain's
+  // DNS record.
   const claimed = new Map();
+  for (const r of records) {
+    if (r.status === 'skipped' && r.newUrl != null) {
+      claimed.set(r.name.toLowerCase(), { provider: r.provider, attached: true });
+    }
+  }
   const deduped = [];
   for (const project of toProcess) {
     const key = project.name.toLowerCase();
     if (claimed.has(key)) {
       const first = claimed.get(key);
       const fqdn = `${project.name}.${config.rootDomain}`;
+      const how = first.attached ? 'is already attached to' : 'collides with';
       records.push(newRecord(project, null, {
         status: 'failed',
-        reason: `name collides with the ${first.provider} project of the same name for ${fqdn}; rename one or run them separately`,
+        reason: `${fqdn} ${how} the ${first.provider} project of the same name; rename one or run them separately`,
       }));
       continue;
     }
@@ -457,6 +503,19 @@ async function main() {
   }
 
   for (const r of records) delete r._sslNote;
+
+  // Mark which records represent a live, canonical subdomain so a downstream
+  // consumer (e.g. a CMS) can filter on one boolean without having to reason
+  // about status across multiple passes. True when the subdomain is attached,
+  // whether this pass did it (`updated`/`updated-ssl-pending`) or a prior pass
+  // did and it is now detected as already done (`skipped` with a newUrl).
+  // False for deferred, failed, external-domain skips (newUrl is null), and dry runs.
+  for (const r of records) {
+    r.live = r.newUrl != null
+      && r.status !== 'dry-run'
+      && ['updated', 'updated-ssl-pending', 'skipped'].includes(r.status);
+  }
+
   records.sort((a, b) => a.name.localeCompare(b.name));
 
   printSummary(records);

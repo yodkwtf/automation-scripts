@@ -14,6 +14,9 @@
 # Run it in the background so it survives across the hours:
 #   nohup ./run-until-done.sh > run.log 2>&1 &
 # Watch progress with:  tail -f run.log
+# Stop it (the loop and any pass in progress):
+#   pkill -f run-until-done.sh && pkill -f 'node src/index.js'
+# Then re-run the same nohup line; it resumes where it left off.
 
 set -u
 cd "$(dirname "$0")"
