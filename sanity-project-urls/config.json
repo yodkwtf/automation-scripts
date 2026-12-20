@@ -1,0 +1,10 @@
+{
+  "sanity": {
+    "projectId": "your-sanity-project-id",
+    "dataset": "production",
+    "apiVersion": "2024-10-01"
+  },
+  "docType": "project",
+  "urlField": "liveUrl",
+  "defaultInputFile": "../custom-subdomains/output/latest.json"
+}

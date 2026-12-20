@@ -1,0 +1,15 @@
+{
+  "name": "sanity-project-urls",
+  "version": "1.0.0",
+  "description": "Update project live URLs in Sanity from a custom-subdomains JSON report: swap each oldUrl to its newUrl, only for subdomains that are live with an active certificate.",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dry": "node src/index.js --dry-run",
+    "help": "node src/index.js --help"
+  },
+  "license": "MIT"
+}

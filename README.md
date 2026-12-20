@@ -7,6 +7,7 @@ A personal collection of  small, self-contained scripts to automate repetitive p
 | Folder | What it does |
 | --- | --- |
 | [custom-subdomains](custom-subdomains/) | Attaches `project-name.yourdomain.com` subdomains to projects on Netlify, Vercel, and/or Render, creates the matching Cloudflare DNS records, attaches the domain, and verifies SSL. Writes a JSON report mapping each old URL to its new one. |
+| [sanity-project-urls](sanity-project-urls/) | Reads the `custom-subdomains` report or any json of the same format and updates project documents in Sanity, swapping each old URL to its new subdomain URL (only for live, SSL-active projects). |
 
 ## Conventions
 
