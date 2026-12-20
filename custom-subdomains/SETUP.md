@@ -118,6 +118,8 @@ Then open `config.json` and set your root domain:
 
 ## 5. Run it
 
+New here, read this section once. Coming back later and just need a command? Jump to the [Command cheat sheet](#command-cheat-sheet).
+
 ### First, a dry run
 
 This makes no changes - it only shows what it would do and which projects it would skip and why.
@@ -139,6 +141,35 @@ That one line handles the whole job end to end, unattended:
 - **Vercel and Render** projects are attached and verified on the **first pass** (no rate limit there).
 - **Netlify** projects are attached at the plan's **~3 per hour**, automatically: each pass does what the hour allows, waits about an hour, and runs again, repeating until every project is done. You do not need to sit at your computer or re-run anything.
 - It keeps running after you close the terminal (that is what `nohup ... &` does). Check progress any time with `tail -f run.log`, and it stops on its own once everything is finished.
+- It survives network blips: a transient error (for example, no connectivity yet just after the machine wakes) makes a pass exit `20`, and the wrapper waits and retries instead of stopping.
+
+**What each part of that command means** (so it is not a magic incantation):
+
+| Part | What it does |
+| --- | --- |
+| `./run-until-done.sh` | The loop script: run a pass, wait, run again, until done. |
+| `nohup` | "No hangup." Lets the job keep running even after you close the terminal window. |
+| `> run.log 2>&1` | Send everything it prints (normal output `>` and errors `2>&1`) into the file `run.log` instead of the screen. |
+| `&` | Run it in the background so you get your prompt back immediately. |
+
+**What happens if you close the lid, unplug, or walk away.** The job runs whenever your Mac is **awake**, and pauses whenever it **sleeps** - automatically, with nothing for you to do. You never lose progress or have to redo anything.
+
+| Situation | Does it keep working? |
+| --- | --- |
+| You close the terminal window (lid open) | Yes - `nohup` and `&` keep it alive |
+| Lid open and you are using the Mac | Yes |
+| Lid closed | No - the Mac sleeps, so it pauses; reopen the lid and it resumes on its own |
+| On battery and left idle | May sleep and pause; wakes and resumes when you come back |
+| Plugged in, started with `caffeinate` (below) | Keeps running continuously |
+| Fully powered off (battery died / shut down) | Stops - just run the start command again; it resumes from where it was |
+
+**To keep it awake and finish faster** (optional), start it with `caffeinate`, which asks macOS not to sleep while the job runs. Note it only holds while **plugged in**, and it does **not** stop lid-close sleep, so leave the lid open:
+
+```bash
+caffeinate -s nohup ./run-until-done.sh > run.log 2>&1 &
+```
+
+With a large batch (e.g. ~118 Netlify projects at 3/hour, roughly 40 hours of active passes), staying awake lets the passes run back-to-back instead of spreading across several days. Either way it finishes on its own.
 
 That is all you need. The rest of this section is optional.
 
@@ -253,7 +284,7 @@ Status values your CMS script can key off:
 - `dry-run` - planning only, nothing changed.
 - `failed` - something went wrong (including a name collision); see `reason`.
 
-When any project is `deferred`, the run exits with code `10` (the wrapper uses this to know another pass is needed). A fully finished run exits `0`.
+Exit codes (used by `run-until-done.sh`): `0` fully finished, `10` some projects deferred by the hourly limit (run again later), `20` a transient/network error (the wrapper waits and retries), anything else a real problem that stops the wrapper.
 
 The `primary` field shows how the domain was attached: `set` (made the primary domain, the default on Netlify) or `alias` (added as a serving domain, the only mode on Vercel/Render, and optional on Netlify when a primary custom domain already exists).
 
@@ -275,6 +306,65 @@ sites.filter((s) => s.live && s.ssl === 'active').forEach((s) => updateLink(s.ol
 ```
 
 Read `output/latest.json` after the run (or the wrapper) has finished. In the default "all providers, all projects" run it lists every project, so it is a complete picture; a `--provider` or named-project run only lists what it touched.
+
+## Command cheat sheet
+
+Every command you might need, in one place. Run them from inside the project folder.
+
+**One-time setup**
+
+```bash
+node --version                     # confirm Node is v18 or newer
+cp .env.example .env               # create your private token file, then edit it
+# edit config.json and set rootDomain to your domain
+```
+
+**Preview (changes nothing)**
+
+```bash
+node src/index.js --dry-run        # show what it would do and what it would skip
+```
+
+**Run it (the main thing)**
+
+```bash
+# start it in the background, unattended, until everything is done:
+nohup ./run-until-done.sh > run.log 2>&1 &
+
+# same, but also keep the Mac awake (only helps while plugged in):
+caffeinate -s nohup ./run-until-done.sh > run.log 2>&1 &
+```
+
+**Watch it**
+
+```bash
+tail -f run.log                    # live progress (press Ctrl-C to stop watching; this does NOT stop the job)
+pgrep -fl run-until-done           # is it still running? (prints the process id if so)
+cat output/latest.json             # the latest report
+```
+
+**Stop it**
+
+```bash
+pkill -f run-until-done.sh         # stop the loop
+pkill -f 'node src/index.js'       # stop a pass in progress (harmless if none)
+```
+
+**Resume after stopping** (safe to re-run any time; it skips what is done)
+
+```bash
+nohup ./run-until-done.sh > run.log 2>&1 &
+```
+
+**Run just part of it, or by hand**
+
+```bash
+node src/index.js                        # one pass, every configured provider
+node src/index.js cinematica paywise     # only these projects
+node src/index.js --provider netlify     # only one provider (netlify, vercel, or render)
+./run-until-done.sh --provider netlify   # loop, but only Netlify
+INTERVAL=3900 ./run-until-done.sh        # change the wait between passes (seconds)
+```
 
 ## Troubleshooting
 

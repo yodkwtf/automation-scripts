@@ -534,7 +534,19 @@ async function main() {
   }
 }
 
+// Transient, retryable failures (no connectivity, DNS hiccup, reset) should not
+// permanently stop the long-running wrapper; exit 20 so it waits and retries.
+// Everything else (bad config, bad token, etc.) exits 1 so the wrapper stops.
+function isTransientError(err) {
+  const parts = [err?.message, err?.cause?.code, err?.cause?.message].filter(Boolean).join(' ');
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|socket hang up|network/i.test(parts);
+}
+
 main().catch((err) => {
   console.error(`\n${color.red('Error:')} ${err.message}`);
+  if (isTransientError(err)) {
+    console.error(color.yellow('This looks like a temporary network problem (e.g. no connectivity yet after waking). Exit 20: the wrapper will wait and retry.'));
+    process.exit(20);
+  }
   process.exit(1);
 });
