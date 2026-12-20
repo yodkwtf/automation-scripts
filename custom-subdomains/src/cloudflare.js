@@ -52,6 +52,26 @@ export class CloudflareClient {
     return this.request('GET', `/zones/${zoneId}/dns_records?name=${encodeURIComponent(name)}`);
   }
 
+  // Lists every record of a type in the zone, following pagination.
+  async listRecords(zoneId, type) {
+    const perPage = 100;
+    let page = 1;
+    const all = [];
+    for (;;) {
+      const typeParam = type ? `&type=${encodeURIComponent(type)}` : '';
+      const batch = await this.request('GET', `/zones/${zoneId}/dns_records?per_page=${perPage}&page=${page}${typeParam}`);
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      all.push(...batch);
+      if (batch.length < perPage) break;
+      page += 1;
+    }
+    return all;
+  }
+
+  async deleteRecord(zoneId, recordId) {
+    return this.request('DELETE', `/zones/${zoneId}/dns_records/${recordId}`);
+  }
+
   async createRecord(zoneId, { type, name, content, proxied, ttl }) {
     return this.request('POST', `/zones/${zoneId}/dns_records`, {
       type,

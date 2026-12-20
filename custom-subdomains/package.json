@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dry": "node src/index.js --dry-run",
+    "prune": "node src/prune.js",
     "help": "node src/index.js --help"
   },
   "license": "MIT"

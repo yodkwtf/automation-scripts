@@ -28,6 +28,10 @@ platform URL to its new subdomain URL, with a per-project `provider`, `status`,
 and a `live` boolean. For a downstream link update (e.g. a CMS), filter on
 `live` (optionally also `ssl === "active"`), not `status` - see SETUP.md.
 
+**Clean up after deleting a project:** `node src/prune.js` reports stale Cloudflare
+CNAMEs that no longer have a matching project (add `--delete` to remove them). It
+only touches CNAMEs pointing at a provider target and never your apex/www/email.
+
 Full walkthrough, including where to get each token: see [SETUP.md](SETUP.md).
 
 - Requires Node.js 18+. No npm dependencies.

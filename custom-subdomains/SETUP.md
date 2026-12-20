@@ -307,6 +307,30 @@ sites.filter((s) => s.live && s.ssl === 'active').forEach((s) => updateLink(s.ol
 
 Read `output/latest.json` after the run (or the wrapper) has finished. In the default "all providers, all projects" run it lists every project, so it is a complete picture; a `--provider` or named-project run only lists what it touched.
 
+## Cleaning up stale DNS records (prune)
+
+When you delete a project on its host, this tool does not automatically remove the
+Cloudflare DNS record it created, so the zone can accumulate CNAMEs pointing at
+dead deployments. The `prune` command finds and (optionally) removes them.
+
+It is **safe by design**:
+
+- It only looks at CNAMEs pointing to a known provider target (`*.netlify.app`, `cname.vercel-dns.com`, `*.onrender.com`). Your apex, `www`, email (MX/TXT), A records, and any CNAME to anything else are never touched.
+- It only judges providers whose token is set (so it has the full project list to compare against); records for an unconfigured provider are reported as "skipped, cannot verify".
+- It **reports only by default** and deletes nothing unless you pass `--delete`.
+
+```bash
+node src/prune.js             # report stale records, change nothing
+node src/prune.js --delete    # delete the stale records it found
+```
+
+How it decides something is stale:
+
+- **Netlify / Render:** the CNAME points at a deployment host (`gone-project.netlify.app` / `.onrender.com`) that no current project has.
+- **Vercel:** the subdomain has no current Vercel project of that name (Vercel domains all share one target, so this is matched by name and is best-effort).
+
+Always run it without `--delete` first and eyeball the list. A report is written to `output/prune-<timestamp>.json`.
+
 ## Command cheat sheet
 
 Every command you might need, in one place. Run them from inside the project folder.
@@ -364,6 +388,13 @@ node src/index.js cinematica paywise     # only these projects
 node src/index.js --provider netlify     # only one provider (netlify, vercel, or render)
 ./run-until-done.sh --provider netlify   # loop, but only Netlify
 INTERVAL=3900 ./run-until-done.sh        # change the wait between passes (seconds)
+```
+
+**Clean up stale DNS (after deleting a project on its host)**
+
+```bash
+node src/prune.js                  # report CNAMEs with no matching project (changes nothing)
+node src/prune.js --delete         # delete those stale records
 ```
 
 ## Troubleshooting
